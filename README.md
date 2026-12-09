@@ -13,14 +13,20 @@ Esempio rapido:
 NEXT_PUBLIC_SITE_URL=https://autotrade.hubmobility.it
 SMTP_HOST=smtp.example.com
 SMTP_PORT=587
-SMTP_USER=mailer@example.com
-SMTP_PASS=supersegreta
+SMTP_USER=hubcatalogo.notifiche@gmail.com
+SMTP_PASS=mftefxbedzauytwh
 SMTP_FROM=AUTOTRADE <no-reply@example.com>
 FIREBASE_ADMIN_CLIENT_EMAIL=firebase-adminsdk-xxxxx@your-project.iam.gserviceaccount.com
 FIREBASE_ADMIN_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
 ```
 
 Se vuoi mantenere il progetto su Firebase App Hosting o Vercel, imposta queste variabili nell'ambiente di deploy oltre che in locale.
+
+## Contratti di acquisto usato
+
+Il salvataggio, l'anteprima e l'eliminazione dei contratti richiedono credenziali Firebase Admin per il progetto dell'applicazione, con accesso a Firestore e al bucket Storage. Configurare `FIREBASE_ADMIN_PROJECT_ID`, `FIREBASE_ADMIN_CLIENT_EMAIL` e `FIREBASE_ADMIN_PRIVATE_KEY` nell'ambiente del server; non inserirle nei file versionati o in chat. Prima di impostare `PURCHASE_ARCHIVE_PROTECTION_READY=true` sul server, distribuire e verificare la protezione del proxy su tutte le installazioni che possono accedere al bucket. La stampa salva una bozza senza firme manoscritte nella cartella VETTURE ACQUISTATE e sostituisce il precedente documento per la stessa targa.
+
+Per verificare l'autenticazione con account fittizi senza accedere al progetto reale, eseguire `firebase emulators:exec --config scripts\used-vehicle-purchase-emulator.json --project demo-used-vehicle-purchase --only auth "node scripts\test-used-vehicle-purchase-auth-emulator.mjs"`. Il test usa l'emulatore Auth e sostituisce Firestore e Storage con dati in memoria: non verifica le regole o i permessi del progetto distribuito.
 
 ## SEO e deploy Vercel
 
@@ -33,3 +39,13 @@ Se vuoi mantenere il progetto su Firebase App Hosting o Vercel, imposta queste v
 - Prima del deploy eseguire `npm run typecheck` e `npm run build`: la configurazione esistente ignora gli errori TypeScript durante la sola build.
 - Dopo il deploy controllare HTTP 200 su `/`, `/sitemap.xml`, `/robots.txt` e su una scheda presente nella sitemap; verificare canonical, metadata, HTML senza JavaScript e JSON-LD. Controllare anche il refresh diretto di una scheda e il 404 di una URL inesistente.
 - In Search Console mantenere `/sitemap.xml`, usare Ispezione URL e Test URL pubblicato sulle schede. Sitemap e metadata corretti non garantiscono indicizzazione o tempi di scansione; non promettere risultati o posizionamento.
+
+## Scadenza degli annunci
+
+I nuovi veicoli mostrano sulla foto un conto alla rovescia di 30 giorni dalla prima volta in cui vengono messi in vendita. Alla scadenza compare «Annuncio scaduto», senza rimuovere o modificare l'annuncio. Il ritorno in vendita dopo un altro stato non riavvia il conteggio; gli annunci precedenti all'attivazione non sono interessati.
+
+## Prezzi e recensioni
+
+Se entrambi i prezzi sono presenti, il prezzo commerciante non può superare quello pubblico. È possibile lasciare il prezzo pubblico vuoto; i veicoli già inconsistenti possono essere modificati senza cambiare i prezzi, ma ogni modifica dei prezzi deve rispettare il controllo. Per applicare il vincolo anche alle scritture dirette occorre distribuire le regole Firestore aggiornate.
+
+Le recensioni vengono aggiornate dalle fonti disponibili con una cache di un'ora. Se Google Places non è disponibile, la pagina usa l'archivio Google pubblicato su AutoSupermarket, quando disponibile; in caso di errore le fonti non disponibili vengono segnalate nei log e non vengono presentati conteggi fissi come aggiornati.

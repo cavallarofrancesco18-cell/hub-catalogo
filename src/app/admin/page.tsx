@@ -9,6 +9,8 @@ import { collection, doc, serverTimestamp, getDoc, query, where, type Firestore 
 import type { Vehicle, Contract, CustomerCompany, User as SellerProfile } from '@/lib/types';
 import { formatCurrency, formatVehicleReference, getDirectImageUrl, getVehicleAddedAt, getVehicleCoverImageUrl, isFirebaseStorageUrl, cn } from '@/lib/utils';
 import { notifyVehicleStatusChange } from '@/lib/vehicle-status-notification';
+import { updateVehicleWithListingStart } from '@/firebase/vehicle-listing-update';
+import { VehiclePriceOrderError } from '@/lib/vehicle-pricing';
 
 function useVehicleContracts(
   firestore: Firestore | null,
@@ -913,6 +915,40 @@ export default function AdminPage() {
     return result;
   };
 
+  const saveInlineVehiclePrice = async (
+    vehicle: Vehicle,
+    field: 'prezzo' | 'prezzoPrivati',
+    input: HTMLInputElement,
+  ) => {
+    if (!canEditVehicles || !firestore) return;
+    const value = Number(input.value);
+    if (!Number.isFinite(value)) {
+      input.value = String(vehicle[field] ?? '');
+      toast({ variant: 'destructive', title: 'Prezzo non valido', description: 'Inserisci un importo valido.' });
+      return;
+    }
+    if (value === vehicle[field]) return;
+
+    try {
+      await updateVehicleWithListingStart(doc(firestore, 'vehicles', vehicle.id), {
+        [field]: value,
+        updatedAt: serverTimestamp(),
+      });
+      toast({
+        title: field === 'prezzo' ? 'Prezzo aggiornato' : 'Prezzo commerciante aggiornato',
+        description: `${vehicle.marca} ${vehicle.modello}: ${formatCurrency(value)}`,
+      });
+    } catch (error) {
+      input.value = String(vehicle[field] ?? '');
+      console.error('Errore aggiornamento prezzo veicolo:', error);
+      toast({
+        variant: 'destructive',
+        title: error instanceof VehiclePriceOrderError ? 'Prezzo non valido' : 'Aggiornamento prezzo non riuscito',
+        description: error instanceof VehiclePriceOrderError ? error.message : 'Impossibile salvare il prezzo. Riprova.',
+      });
+    }
+  };
+
   const handleStatusChange = async (
     vehicleId: string,
     previousStatus: Vehicle['stato'],
@@ -980,7 +1016,7 @@ export default function AdminPage() {
         }),
       };
 
-      await updateDocumentNonBlocking(vehicleRef, dataToUpdate);
+      await updateVehicleWithListingStart(vehicleRef, dataToUpdate);
 
       if (!vehicles?.find(vehicle => vehicle.id === vehicleId)?.adminOnly && previousStatus !== 'Trasferita' && newStatus !== 'Trasferita') {
         try {
@@ -2047,15 +2083,7 @@ export default function AdminPage() {
                         readOnly={!canEditVehicles}
                         disabled={!canEditVehicles}
                         onBlur={async e => {
-                          if (!canEditVehicles) return;
-                          const value = Number(e.target.value);
-                          if (!isNaN(value) && value !== vehicle.prezzo) {
-                            await updateDocumentNonBlocking(doc(firestore, 'vehicles', vehicle.id), {
-                              prezzo: value,
-                              updatedAt: serverTimestamp(),
-                            });
-                            toast({ title: 'Prezzo aggiornato', description: `${vehicle.marca} ${vehicle.modello}: ${formatCurrency(value)}` });
-                          }
+                          await saveInlineVehiclePrice(vehicle, 'prezzo', e.currentTarget);
                         }}
                         onKeyDown={async e => {
                           if (e.key === 'Enter') {
@@ -2072,15 +2100,7 @@ export default function AdminPage() {
                         readOnly={!canEditVehicles}
                         disabled={!canEditVehicles}
                         onBlur={async e => {
-                          if (!canEditVehicles) return;
-                          const value = Number(e.target.value);
-                          if (!isNaN(value) && value !== vehicle.prezzoPrivati) {
-                            await updateDocumentNonBlocking(doc(firestore, 'vehicles', vehicle.id), {
-                              prezzoPrivati: value,
-                              updatedAt: serverTimestamp(),
-                            });
-                            toast({ title: 'Prezzo commerciante aggiornato', description: `${vehicle.marca} ${vehicle.modello}: ${formatCurrency(value)}` });
-                          }
+                          await saveInlineVehiclePrice(vehicle, 'prezzoPrivati', e.currentTarget);
                         }}
                         onKeyDown={async e => {
                           if (e.key === 'Enter') {

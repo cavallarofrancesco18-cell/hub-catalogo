@@ -53,6 +53,7 @@ const PUBLIC_VEHICLE_FIELDS = [
   'id',
   'numeroRiferimento',
   'data_inserimento',
+  'listingSaleStartedAt',
   'coverImageUrl',
   'stato',
   'adminOnly',

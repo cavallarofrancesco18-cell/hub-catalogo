@@ -1,11 +1,11 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { useRouter } from 'next/navigation';
-import { doc, collection, serverTimestamp, getDocs } from 'firebase/firestore';
+import { doc, collection, serverTimestamp, getDocFromServer, getDocs } from 'firebase/firestore';
 import { getStorage, ref, uploadBytesResumable, getDownloadURL, deleteObject } from 'firebase/storage';
 import Image from 'next/image';
 
@@ -41,6 +41,8 @@ import { useToast } from '@/hooks/use-toast';
 import { optimizeImageForUpload, getUploadErrorMessage } from '@/lib/image-upload';
 import { classifyVehicleImageAutoCategory } from '@/lib/vehicle-image-auto-category';
 import { normalizeBrandLabel } from '@/lib/brand-utils';
+import { isVehiclePriceOrderValid, VEHICLE_PRICE_ORDER_ERROR } from '@/lib/vehicle-pricing';
+import { purchaseDocumentId, normalizePurchasePlate } from '@/lib/used-vehicle-purchase-archive';
 import {
   cn,
   generateSlug,
@@ -183,12 +185,7 @@ const defaultImageCategory = getDefaultVehicleCoverCategory();
 const getImageCategoryMeta = (category: VehicleImageCategory) =>
   imageCategoryOptions.find(option => option.value === category) ?? imageCategoryOptions[0];
 
-const normalizePlateForComparison = (value?: string | null) =>
-  (value ?? '')
-    .trim()
-    .toUpperCase()
-    .replace(/\s+/g, '')
-    .replace(/[-_]/g, '');
+const normalizePlateForComparison = (value?: string | null) => normalizePurchasePlate(value ?? '');
 
 const isVideoFile = (file: File) => {
   const lowerName = file.name.toLowerCase();
@@ -231,7 +228,7 @@ type UploadItem = {
 export default function AddVehiclePage() {
   const router = useRouter();
   const auth = useAuth();
-  const { isPlatformAdmin } = useUserRole();
+  const { isPlatformAdmin, role, roleData, isLoading: isRoleLoading } = useUserRole();
   const firestore = useFirestore();
   const app = useFirebaseApp();
   const storage = useMemo(
@@ -319,6 +316,71 @@ export default function AddVehiclePage() {
       sendNotificationEmail: false,
     },
   });
+
+  const plate = useWatch({ control: form.control, name: 'targa' });
+  const [purchaseLookupMessage, setPurchaseLookupMessage] = useState('');
+  const [purchaseLookupError, setPurchaseLookupError] = useState(false);
+  const appliedPurchase = useRef<{
+    plate: string;
+    fields: Partial<Pick<VehicleFormValues, 'marca' | 'modello' | 'data_immatricolazione' | 'colore_esterno' | 'chilometraggio'>>;
+  } | null>(null);
+  useEffect(() => {
+    let active = true;
+    setPurchaseLookupMessage('');
+    setPurchaseLookupError(false);
+    const currentPlate = normalizePurchasePlate(plate ?? '');
+    if (appliedPurchase.current && appliedPurchase.current.plate !== currentPlate) {
+      for (const key of Object.keys(appliedPurchase.current.fields) as Array<keyof typeof appliedPurchase.current.fields>) {
+        if (form.getValues(key) === appliedPurchase.current.fields[key]) {
+          form.setValue(key, '', { shouldDirty: true, shouldValidate: true });
+        }
+      }
+      appliedPurchase.current = null;
+    }
+    const id = purchaseDocumentId(plate ?? '');
+    const canLookup = role === 'admin' || (role === 'seller' && roleData?.sellerType?.trim().toUpperCase() === 'HUB');
+    if (!firestore || isRoleLoading || !canLookup || !id) return () => { active = false; };
+    const initial = form.getValues();
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const snapshot = await getDocFromServer(doc(firestore, 'hubDocuments', id));
+          if (!active || normalizePurchasePlate(form.getValues('targa')) !== currentPlate) return;
+          if (!snapshot.exists()) {
+            setPurchaseLookupMessage('Nessun acquisto salvato per questa targa.');
+            return;
+          }
+          const vehicle = z.object({
+            marca: z.string(), modello: z.string(), immatricolazione: z.string(),
+            colore: z.string(), km: z.string().regex(/^$|^\d{1,9}$/),
+          }).safeParse(snapshot.data().purchaseVehicle);
+          if (!vehicle.success) throw new Error('Dati veicolo archiviati non validi.');
+          const updates = {
+            marca: vehicle.data.marca,
+            modello: vehicle.data.modello,
+            data_immatricolazione: vehicle.data.immatricolazione,
+            colore_esterno: vehicle.data.colore,
+            chilometraggio: vehicle.data.km === '' ? '' : Number(vehicle.data.km),
+          } as const;
+          const appliedFields: Partial<Pick<VehicleFormValues, keyof typeof updates>> = {};
+          for (const key of Object.keys(updates) as Array<keyof typeof updates>) {
+            if (form.getValues(key) === initial[key]) {
+              form.setValue(key, updates[key], { shouldDirty: true, shouldValidate: true });
+              Object.assign(appliedFields, { [key]: updates[key] });
+            }
+          }
+          appliedPurchase.current = { plate: currentPlate, fields: appliedFields };
+          setPurchaseLookupMessage('Dati del veicolo acquistato caricati dall’archivio.');
+        } catch (error) {
+          if (!active) return;
+          console.error('Ricerca veicolo acquistato non riuscita:', error);
+          setPurchaseLookupError(true);
+          setPurchaseLookupMessage('Impossibile verificare gli acquisti salvati. Riprova.');
+        }
+      })();
+    }, 600);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [firestore, form, isRoleLoading, plate, role, roleData?.sellerType]);
 
   const updateUploadItem = (itemId: string, updater: (item: UploadItem) => UploadItem) => {
     setUploadItems(currentItems =>
@@ -927,6 +989,14 @@ export default function AddVehiclePage() {
       return;
     }
 
+    const publicPrice = data.prezzo ? Number(data.prezzo) : null;
+    const merchantPrice = data.prezzoPrivati ? Number(data.prezzoPrivati) : publicPrice;
+    if (!isVehiclePriceOrderValid(publicPrice, merchantPrice)) {
+      form.setError('prezzoPrivati', { message: VEHICLE_PRICE_ORDER_ERROR });
+      toast({ variant: 'destructive', title: 'Prezzo non valido', description: VEHICLE_PRICE_ORDER_ERROR });
+      return;
+    }
+
     const normalizedTarga = normalizePlateForComparison(data.targa);
     if (normalizedTarga) {
       try {
@@ -1088,6 +1158,7 @@ export default function AddVehiclePage() {
       mediaAssets: allMediaAssets,
       slug,
       data_inserimento: new Date().toISOString(),
+      listingSaleStartedAt: (data.stato ?? 'In vendita') === 'In vendita' ? serverTimestamp() : null,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -1228,6 +1299,7 @@ export default function AddVehiclePage() {
                         <FormControl>
                             <Input placeholder="Es. AB123CD" {...field} value={field.value ?? ''} />
                         </FormControl>
+                        {purchaseLookupMessage ? <p role={purchaseLookupError ? 'alert' : 'status'} className={cn('text-xs', purchaseLookupError ? 'text-destructive' : 'text-muted-foreground')}>{purchaseLookupMessage}</p> : null}
                         <FormMessage />
                     </FormItem>
                     )}

@@ -1,6 +1,6 @@
 ﻿'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { collection, doc, getDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, getStorage, ref, uploadBytesResumable } from 'firebase/storage';
 import {
@@ -36,6 +36,7 @@ import type { HubDocument, HubDocumentFolder } from '@/lib/types';
 import { setDocumentNonBlocking } from '@/firebase/non-blocking-updates';
 import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { PURCHASE_DOCUMENT_PREFIX } from '@/lib/used-vehicle-purchase-archive';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { canPreviewDocumentFile, DocumentPreviewContent, getDocumentProxyUrl } from '@/components/document-preview-content';
@@ -180,6 +181,8 @@ export function HubDocumentsSection() {
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [showNewFolderInput, setShowNewFolderInput] = useState(false);
   const [previewDocument, setPreviewDocument] = useState<HubDocument | null>(null);
+  const [privatePreviewUrl, setPrivatePreviewUrl] = useState<string | null>(null);
+  const [privatePreviewError, setPrivatePreviewError] = useState('');
   const [savingSpreadsheetDocumentId, setSavingSpreadsheetDocumentId] = useState<string | null>(null);
   const [deletingDocumentId, setDeletingDocumentId] = useState<string | null>(null);
   const [isImportingDirectory, setIsImportingDirectory] = useState(false);
@@ -204,6 +207,69 @@ export function HubDocumentsSection() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [showNewSubfolderInput, setShowNewSubfolderInput] = useState(false);
   const [newSubfolderName, setNewSubfolderName] = useState('');
+
+  const isPrivatePurchase = (document: HubDocument) => document.fileUrl.startsWith('private-purchase:');
+
+  useEffect(() => {
+    if (!previewDocument || !previewDocument.fileUrl.startsWith('private-purchase:') || !user) {
+      setPrivatePreviewUrl(null);
+      setPrivatePreviewError('');
+      return;
+    }
+    let active = true;
+    let objectUrl: string | null = null;
+    setPrivatePreviewUrl(null);
+    setPrivatePreviewError('');
+    void (async () => {
+      try {
+        const token = await user.getIdToken();
+        const response = await fetch(`/api/used-vehicle-purchases?id=${encodeURIComponent(previewDocument.id)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!response.ok) throw new Error('Impossibile caricare il contratto.');
+        const blob = await response.blob();
+        if (active) {
+          objectUrl = URL.createObjectURL(blob);
+          setPrivatePreviewUrl(objectUrl);
+        }
+      } catch (error) {
+        console.error('Anteprima contratto non riuscita:', error);
+        if (active) setPrivatePreviewError('Impossibile caricare il contratto. Riprova.');
+      }
+    })();
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [previewDocument, user]);
+
+  const privatePurchaseRequest = async (document: HubDocument, method: 'GET' | 'DELETE') => {
+    if (!user) throw new Error('Sessione non disponibile.');
+    const token = await user.getIdToken();
+    const response = await fetch(`/api/used-vehicle-purchases?id=${encodeURIComponent(document.id)}`, {
+      method, headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) {
+      const result = await response.json() as { error?: string };
+      throw new Error(result.error || 'Operazione non riuscita.');
+    }
+    return response;
+  };
+
+  const downloadPrivatePurchase = async (document: HubDocument) => {
+    try {
+      const response = await privatePurchaseRequest(document, 'GET');
+      const url = URL.createObjectURL(await response.blob());
+      const link = window.document.createElement('a');
+      link.href = url;
+      link.download = document.fileName;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (error) {
+      console.error('Download contratto non riuscito:', error);
+      toast({ variant: 'destructive', title: 'Download non riuscito', description: error instanceof Error ? error.message : 'Riprova.' });
+    }
+  };
 
   const folderMap = useMemo(
     () => new Map((folders ?? []).map(folder => [folder.id, folder])),
@@ -472,10 +538,15 @@ export function HubDocumentsSection() {
     try {
       await Promise.all(allDocs.map(async d => {
         try {
-          if (d.storagePath) await deleteObject(ref(storage, d.storagePath));
-          await deleteDoc(doc(firestore, HUB_DOCUMENTS_COLLECTION, d.id));
+          if (isPrivatePurchase(d)) {
+            await privatePurchaseRequest(d, 'DELETE');
+          } else {
+            if (d.storagePath) await deleteObject(ref(storage, d.storagePath));
+            await deleteDoc(doc(firestore, HUB_DOCUMENTS_COLLECTION, d.id));
+          }
         } catch (err) {
           console.error('Errore eliminazione documento nella cartella', err);
+          if (isPrivatePurchase(d)) throw err;
         }
       }));
       await Promise.all(allFolderIds.map(id => deleteDoc(doc(firestore, HUB_FOLDERS_COLLECTION, id))));
@@ -497,6 +568,10 @@ export function HubDocumentsSection() {
     if (!trimmedTitle) { toast({ variant: 'destructive', title: 'Nome file non valido' }); return; }
     const documentKey = normalizeKey(trimmedTitle);
     if (!documentKey) { toast({ variant: 'destructive', title: 'Nome file non valido' }); return; }
+    if (documentKey.startsWith(PURCHASE_DOCUMENT_PREFIX)) {
+      toast({ variant: 'destructive', title: 'Nome riservato', description: 'Usa un altro nome per il file.' });
+      return;
+    }
     const folderId = selectedFolderId && selectedFolderId !== '__none__' ? selectedFolderId : null;
     setIsUploading(true);
     setUploadProgress(0);
@@ -558,6 +633,9 @@ export function HubDocumentsSection() {
 
         const titleValue = fileName.replace(/\.[^.]+$/, '') || fileName;
         const documentKey = normalizeKey(`${currentParentId ?? 'root'}-${relativePath}`);
+        if (documentKey.startsWith(PURCHASE_DOCUMENT_PREFIX)) {
+          throw new Error('Nome file riservato ai contratti di acquisto.');
+        }
         const documentRef = doc(firestore, HUB_DOCUMENTS_COLLECTION, documentKey);
         const storagePath = `hub-documents/${user.uid}/${documentKey}/content`;
         const storageRef = ref(storage, storagePath);
@@ -616,11 +694,12 @@ export function HubDocumentsSection() {
     setDeletingDocumentId(documentToDelete.id);
 
     try {
-      if (documentToDelete.storagePath) {
-        await deleteObject(ref(storage, documentToDelete.storagePath));
+      if (isPrivatePurchase(documentToDelete)) {
+        await privatePurchaseRequest(documentToDelete, 'DELETE');
+      } else {
+        if (documentToDelete.storagePath) await deleteObject(ref(storage, documentToDelete.storagePath));
+        await deleteDoc(doc(firestore, HUB_DOCUMENTS_COLLECTION, documentToDelete.id));
       }
-
-      await deleteDoc(doc(firestore, HUB_DOCUMENTS_COLLECTION, documentToDelete.id));
 
       if (previewDocument?.id === documentToDelete.id) {
         setPreviewDocument(null);
@@ -1489,7 +1568,11 @@ export function HubDocumentsSection() {
                               <FileText className="mr-1.5 h-3.5 w-3.5" />
                               {supportsPreview ? 'Anteprima' : 'Apri'}
                             </Button>
-                              <Button asChild variant="secondary" size="sm" className="h-7 px-1.5 text-[11px]">
+                              {isPrivatePurchase(document) ? (
+                                <Button type="button" variant="secondary" size="sm" className="h-7 px-1.5 text-[11px]" onClick={() => void downloadPrivatePurchase(document)}>
+                                  <Download className="mr-1.5 h-3.5 w-3.5" />Scarica
+                                </Button>
+                              ) : <Button asChild variant="secondary" size="sm" className="h-7 px-1.5 text-[11px]">
                               <a
                                 href={getDocumentProxyUrl(document, 'attachment')}
                                 target="_blank"
@@ -1499,7 +1582,7 @@ export function HubDocumentsSection() {
                                 <Download className="mr-1.5 h-3.5 w-3.5" />
                                 Scarica
                               </a>
-                            </Button>
+                            </Button>}
                             <Button
                               type="button"
                               variant="outline"
@@ -1608,7 +1691,9 @@ export function HubDocumentsSection() {
                               <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={() => setPreviewDocument(document)}>
                                 {supportsPreview ? 'Anteprima' : 'Apri'}
                               </Button>
-                              <Button asChild size="sm" variant="secondary" className="h-7 px-2 text-[11px]">
+                              {isPrivatePurchase(document) ? (
+                                <Button type="button" size="sm" variant="secondary" className="h-7 px-2 text-[11px]" onClick={() => void downloadPrivatePurchase(document)}>Scarica</Button>
+                              ) : <Button asChild size="sm" variant="secondary" className="h-7 px-2 text-[11px]">
                                 <a
                                   href={getDocumentProxyUrl(document, 'attachment')}
                                   target="_blank"
@@ -1617,7 +1702,7 @@ export function HubDocumentsSection() {
                                 >
                                   Scarica
                                 </a>
-                              </Button>
+                              </Button>}
                               <Button
                                 type="button"
                                 size="sm"
@@ -1685,7 +1770,11 @@ export function HubDocumentsSection() {
           </DialogHeader>
 
           <div className="min-h-0 flex-1 overflow-hidden rounded-xl border border-border/60 bg-muted/20">
-            {previewDocument ? (
+            {previewDocument && isPrivatePurchase(previewDocument) ? (
+              privatePreviewUrl ? (
+                <iframe src={privatePreviewUrl} title={previewDocument.title} className="h-full w-full border-0" />
+              ) : <p className="p-4 text-sm">{privatePreviewError || 'Caricamento contratto...'}</p>
+            ) : previewDocument ? (
               <DocumentPreviewContent
                 {...previewDocument}
                 title={previewDocument.title}
@@ -1698,7 +1787,11 @@ export function HubDocumentsSection() {
           </div>
 
           <DialogFooter className="gap-2 sm:gap-0">
-            <Button asChild>
+            {previewDocument && isPrivatePurchase(previewDocument) ? (
+              <Button type="button" onClick={() => void downloadPrivatePurchase(previewDocument)}>
+                <Download className="mr-2 h-4 w-4" />Scarica
+              </Button>
+            ) : <Button asChild>
               <a
                 href={previewDocument ? getDocumentProxyUrl(previewDocument, 'attachment') : '#'}
                 target="_blank"
@@ -1708,7 +1801,7 @@ export function HubDocumentsSection() {
                 <Download className="mr-2 h-4 w-4" />
                 Scarica
               </a>
-            </Button>
+            </Button>}
             {previewDocument && canUploadDocuments ? (
               <>
                 <Button

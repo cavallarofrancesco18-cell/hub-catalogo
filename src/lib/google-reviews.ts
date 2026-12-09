@@ -14,28 +14,9 @@ export type GoogleReviewsConfig = {
 
 export const fallbackGoogleReviewsConfig: GoogleReviewsConfig = {
   profileUrl: 'https://g.page/r/CRMmmnDCUqJHEBM/review',
-  averageRating: 4.9,
-  totalReviews: 42,
-  reviews: [
-    {
-      authorName: 'Fabio Roasio',
-      rating: 5,
-      text: 'Personale estremamente cordiale e disponibile. Servizio rapido, preciso e di ottima qualita.',
-      publishedAt: '2026-01-15',
-    },
-    {
-      authorName: 'Stefania Fazzari',
-      rating: 5,
-      text: 'Staff gentilissimo, ritirato BMW ottimi nei tempi di consegna. Consiglio assolutamente.',
-      publishedAt: '2025-12-01',
-    },
-    {
-      authorName: 'Fabio Gianolio',
-      rating: 5,
-      text: 'Consiglio vivamente il punto di riconsegna: personale professionale, disponibile e cortese.',
-      publishedAt: '2025-08-10',
-    },
-  ],
+  averageRating: null,
+  totalReviews: null,
+  reviews: [],
 };
 
 type GooglePlacesApiReview = {
@@ -77,11 +58,12 @@ function mapGooglePlacesReview(review: GooglePlacesApiReview): GoogleReviewItem 
   };
 }
 
-async function fetchGoogleReviewsFromPlacesApi(): Promise<GoogleReviewsConfig | null> {
+export async function fetchGoogleReviewsFromPlacesApi(): Promise<GoogleReviewsConfig | null> {
   const apiKey = process.env.GOOGLE_PLACES_API_KEY?.trim();
   const placeId = process.env.GOOGLE_PLACES_PLACE_ID?.trim();
 
   if (!apiKey || !placeId) {
+    console.warn('Recensioni Google non disponibili: configurazione Places mancante.');
     return null;
   }
 
@@ -91,10 +73,12 @@ async function fetchGoogleReviewsFromPlacesApi(): Promise<GoogleReviewsConfig | 
         'X-Goog-Api-Key': apiKey,
         'X-Goog-FieldMask': 'googleMapsUri,rating,userRatingCount,reviews.rating,reviews.publishTime,reviews.text,reviews.originalText,reviews.authorAttribution.displayName',
       },
+      signal: AbortSignal.timeout(10000),
       next: { revalidate: 3600 },
     });
 
     if (!response.ok) {
+      console.error('Recensioni Google non disponibili: Places ha risposto con stato', response.status);
       return null;
     }
 
@@ -110,14 +94,15 @@ async function fetchGoogleReviewsFromPlacesApi(): Promise<GoogleReviewsConfig | 
 
     return {
       profileUrl: payload.googleMapsUri?.trim() || fallbackGoogleReviewsConfig.profileUrl,
-      averageRating: typeof payload.rating === 'number' ? payload.rating : fallbackGoogleReviewsConfig.averageRating,
+      averageRating: typeof payload.rating === 'number' ? payload.rating : null,
       totalReviews:
         typeof payload.userRatingCount === 'number'
           ? payload.userRatingCount
-          : fallbackGoogleReviewsConfig.totalReviews,
-      reviews: reviews.length > 0 ? reviews : fallbackGoogleReviewsConfig.reviews,
+          : null,
+      reviews,
     };
-  } catch {
+  } catch (error) {
+    console.error('Recensioni Google non disponibili:', error);
     return null;
   }
 }

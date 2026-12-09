@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { Vehicle } from '@/lib/types';
 import { formatCurrency, formatNumber, formatVehicleReference } from '@/lib/utils';
-import { getDirectImageUrl, getOrderedVehicleImageUrls } from '@/lib/utils';
+import { getDirectImageUrl, getOrderedVehicleImageUrls, isFirebaseStorageUrl } from '@/lib/utils';
 import { format } from 'date-fns';
 import type { BrandingProfile } from '@/lib/branding';
 
@@ -69,6 +69,20 @@ function getFileProxyUrl(fileUrl: string, fileName: string, contentType?: string
   return `/api/files/proxy?${searchParams.toString()}`;
 }
 
+function getVehiclePhotoUrl(fileUrl: string, fileName: string) {
+  if (isFirebaseStorageUrl(fileUrl)) {
+    try {
+      if (new URL(fileUrl).searchParams.has('token')) {
+        return fileUrl;
+      }
+    } catch {
+      // Use the proxy for URLs that cannot be parsed directly.
+    }
+  }
+
+  return getFileProxyUrl(fileUrl, fileName);
+}
+
 interface PrintableVehicleSheetProps {
   vehicle: Vehicle;
   price: number;
@@ -90,14 +104,16 @@ export function PrintableVehicleSheet({ vehicle, price, branding, logoUrl, compa
   // Usa la seconda foto come copertina se disponibile (evita il fondale HUB della prima)
   const coverImageIndex = vehiclePhotoUrls.length > 1 ? 1 : 0;
   const imageUrl = vehiclePhotoUrls[coverImageIndex] || vehiclePhotoUrls[0] || '';
-  const coverImageProxyUrl = imageUrl
-    ? getFileProxyUrl(imageUrl, `${vehicle.slug || 'veicolo'}-copertina.jpg`, 'image/jpeg')
+  const coverImageUrl = imageUrl
+    ? getVehiclePhotoUrl(imageUrl, `${vehicle.slug || 'veicolo'}-copertina.jpg`)
     : '';
   const registrationDate = vehicle.data_immatricolazione ? format(new Date(vehicle.data_immatricolazione), 'dd/MM/yyyy') : vehicle.anno;
   const [generatedDate, setGeneratedDate] = useState('');
   const [resolvedLogoUrl, setResolvedLogoUrl] = useState(logoUrl);
-  const [resolvedCoverImageUrl, setResolvedCoverImageUrl] = useState(coverImageProxyUrl || imageUrl || '');
-  const [resolvedPhotoUrls, setResolvedPhotoUrls] = useState<string[]>([]);
+  const [resolvedCoverImageUrl, setResolvedCoverImageUrl] = useState(coverImageUrl || imageUrl || '');
+  const photoDisplayUrls = vehiclePhotoUrls.map((photoUrl, index) =>
+    getVehiclePhotoUrl(photoUrl, `${vehicle.slug || 'veicolo'}-foto-${index + 1}`)
+  );
 
   useEffect(() => {
     setGeneratedDate(format(new Date(), 'dd/MM/yyyy HH:mm'));
@@ -107,7 +123,7 @@ export function PrintableVehicleSheet({ vehicle, price, branding, logoUrl, compa
     let isCancelled = false;
 
     const loadCover = async () => {
-      const preferredCoverUrl = coverImageProxyUrl || imageUrl || '';
+      const preferredCoverUrl = coverImageUrl || imageUrl || '';
       if (!preferredCoverUrl) {
         setResolvedCoverImageUrl('');
         return;
@@ -143,7 +159,7 @@ export function PrintableVehicleSheet({ vehicle, price, branding, logoUrl, compa
     return () => {
       isCancelled = true;
     };
-  }, [coverImageProxyUrl, imageUrl, logoUrl]);
+  }, [coverImageUrl, imageUrl, logoUrl]);
 
   useEffect(() => {
     let isCancelled = false;
@@ -179,10 +195,6 @@ export function PrintableVehicleSheet({ vehicle, price, branding, logoUrl, compa
       isCancelled = true;
     };
   }, [logoUrl]);
-
-  useEffect(() => {
-    setResolvedPhotoUrls(vehiclePhotoUrls.map((photoUrl, index) => getFileProxyUrl(photoUrl, `${vehicle.slug || 'veicolo'}-foto-${index + 1}`)));
-  }, [vehiclePhotoUrls, vehicle.slug]);
 
   const shortDescription = vehicle.descrizione ? vehicle.descrizione.split(/[.!?]/)[0] + '.' : '';
   const vehicleSpecifications = [
@@ -275,17 +287,16 @@ export function PrintableVehicleSheet({ vehicle, price, branding, logoUrl, compa
         {/* Image */}
         <div className={imageColumnClass}>
           {resolvedCoverImageUrl ? (
-            <div
-              className={`relative w-full overflow-hidden rounded-lg border border-gray-200 bg-gray-100 ${imageAspectRatioClass}`}
-              role="img"
-              aria-label={`Immagine di ${vehicle.marca} ${vehicle.modello}`}
-              style={{
-                backgroundImage: `url("${resolvedCoverImageUrl}")`,
-                backgroundSize: 'cover',
-                backgroundPosition: coverBackgroundPosition,
-                backgroundRepeat: 'no-repeat',
-              }}
-            />
+            <div className={`relative w-full overflow-hidden rounded-lg border border-gray-200 bg-gray-100 ${imageAspectRatioClass}`}>
+              <img
+                src={resolvedCoverImageUrl}
+                alt={`Immagine di ${vehicle.marca} ${vehicle.modello}`}
+                className="absolute inset-0 h-full w-full object-cover"
+                style={{ objectPosition: coverBackgroundPosition }}
+                data-pdf-vehicle-image="true"
+                crossOrigin="anonymous"
+              />
+            </div>
           ) : (
             <div className={`w-full ${compact ? 'aspect-[16/10]' : 'aspect-[4/3]'} bg-gray-100 flex items-center justify-center text-gray-500 rounded-lg border`}>
               Foto non disponibile
@@ -322,20 +333,17 @@ export function PrintableVehicleSheet({ vehicle, price, branding, logoUrl, compa
           <span className="text-[10px] text-gray-500">{vehiclePhotoUrls.length} foto</span>
         </div>
         <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${thumbnailColumns}, minmax(0, 1fr))` }}>
-          {(resolvedPhotoUrls.length > 0 ? resolvedPhotoUrls : vehiclePhotoUrls.map((photoUrl, index) => getFileProxyUrl(photoUrl, `${vehicle.slug || 'veicolo'}-foto-${index + 1}`))).map((photoDisplayUrl, index) => (
+          {photoDisplayUrls.map((photoDisplayUrl, index) => (
             <figure key={`photo-${index}`} className="min-w-0">
-              <div
-                className="relative overflow-hidden rounded border border-gray-200 bg-gray-100"
-                role="img"
-                aria-label={`Foto ${index + 1} ${vehicle.marca} ${vehicle.modello}`}
-                style={{
-                  aspectRatio: '4 / 3',
-                  backgroundImage: `url("${photoDisplayUrl}")`,
-                  backgroundSize: 'cover',
-                  backgroundPosition: 'center',
-                  backgroundRepeat: 'no-repeat',
-                }}
-              />
+              <div className="relative aspect-[4/3] overflow-hidden rounded border border-gray-200 bg-gray-100">
+                <img
+                  src={photoDisplayUrl}
+                  alt={`Foto ${index + 1} ${vehicle.marca} ${vehicle.modello}`}
+                  className="absolute inset-0 h-full w-full object-cover"
+                  data-pdf-vehicle-image="true"
+                  crossOrigin="anonymous"
+                />
+              </div>
               <figcaption className="mt-0.5 text-center text-[8px] text-gray-500">{index + 1}</figcaption>
             </figure>
           ))}

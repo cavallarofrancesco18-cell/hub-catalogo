@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ChevronDown, FileText, Home, ClipboardList, Loader2, LogOut, LogIn, Mail, Menu, Star, UserPlus, Users } from 'lucide-react';
+import { Car, ChevronDown, FileText, Home, ClipboardList, Link as LinkIcon, Loader2, LogOut, LogIn, Mail, Menu, Star, UserPlus, Users } from 'lucide-react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
@@ -26,6 +26,32 @@ import { useToast } from '@/hooks/use-toast';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { isSellerReferralShortCode } from '@/lib/seller-referral';
+
+async function copyText(value: string) {
+  let clipboardError: unknown;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch (error) {
+      clipboardError = error;
+    }
+  }
+
+  const input = document.createElement('textarea');
+  input.value = value;
+  input.style.position = 'fixed';
+  input.style.opacity = '0';
+  document.body.appendChild(input);
+  try {
+    input.focus();
+    input.select();
+    if (!document.execCommand('copy')) throw clipboardError || new Error('COPY_FAILED');
+  } finally {
+    input.remove();
+  }
+}
 
 export function Header() {
   const headerRef = useRef<HTMLElement | null>(null);
@@ -35,6 +61,8 @@ export function Header() {
   const [isSupportDialogOpen, setIsSupportDialogOpen] = useState(false);
   const [supportDescription, setSupportDescription] = useState('');
   const [isSendingSupportRequest, setIsSendingSupportRequest] = useState(false);
+  const [isCopyingSellerLink, setIsCopyingSellerLink] = useState(false);
+  const [sellerLinkFallback, setSellerLinkFallback] = useState<{ url: string; expired: boolean } | null>(null);
   const [logoFx, setLogoFx] = useState({ x: 0, y: 0, mx: 50, my: 50 });
   const router = useRouter();
   const { toast } = useToast();
@@ -79,6 +107,67 @@ export function Header() {
     await signOut(auth);
     setIsMobileMenuOpen(false);
     router.push('/admin/login');
+  };
+
+  const handleCopySellerLink = async () => {
+    if (!user || isCopyingSellerLink) return;
+    setIsCopyingSellerLink(true);
+    try {
+      const idToken = await user.getIdToken();
+      const response = await fetch('/api/seller/referral-link', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const result: { shortCode?: unknown; expiresAt?: unknown; error?: string } = await response.json();
+      if (!response.ok) throw new Error(result.error || 'REFERRAL_LINK_FAILED');
+      if (!isSellerReferralShortCode(result.shortCode)) throw new Error('INVALID_REFERRAL_LINK');
+      if (typeof result.expiresAt !== 'number') throw new Error('INVALID_REFERRAL_LINK');
+
+      const url = new URL(`/s/${result.shortCode}`, window.location.origin);
+      try {
+        await copyText(url.toString());
+      } catch (error) {
+        console.warn('Copia automatica del link non disponibile:', error);
+        setSellerLinkFallback({ url: url.toString(), expired: result.expiresAt <= Date.now() });
+        return;
+      }
+      toast({
+        title: 'Link personale copiato',
+        description: result.expiresAt <= Date.now()
+          ? 'Il link è scaduto: il cliente potrà chiederti di riconvalidarlo.'
+          : `Il link scade il ${new Date(result.expiresAt).toLocaleString('it-IT')}.`,
+      });
+    } catch (error) {
+      console.error('Copia link personale seller fallita:', error);
+      toast({
+        variant: 'destructive',
+        title: 'Link non disponibile',
+        description: error instanceof Error && error.message === 'SELLER_EMAIL_INVALID'
+          ? 'Il profilo seller non ha un indirizzo email valido.'
+          : error instanceof Error && error.message === 'AUTH_UNAVAILABLE'
+            ? 'Autenticazione server non disponibile. Contatta l’amministratore.'
+            : error instanceof Error && error.message === 'UNAUTHORIZED'
+              ? 'Sessione scaduta. Accedi nuovamente e riprova.'
+              : 'Impossibile creare o copiare il link. Riprova o contatta l’assistenza.',
+      });
+    } finally {
+      setIsCopyingSellerLink(false);
+    }
+  };
+
+  const handleManualSellerLinkCopy = async () => {
+    if (!sellerLinkFallback) return;
+    try {
+      await copyText(sellerLinkFallback.url);
+      toast({
+        title: 'Link personale copiato',
+        description: sellerLinkFallback.expired ? 'Il link è scaduto: il cliente potrà chiederti di riconvalidarlo.' : 'Puoi incollarlo nella chat del cliente.',
+      });
+      setSellerLinkFallback(null);
+    } catch (error) {
+      console.error('Copia del link personale fallita:', error);
+      toast({ variant: 'destructive', title: 'Copia non riuscita', description: 'Seleziona il link e copialo manualmente.' });
+    }
   };
 
   const handleSupportSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -210,6 +299,15 @@ export function Header() {
 
                 <SheetClose asChild>
                   <Button asChild variant="ghost" className="h-11 justify-start">
+                    <Link href="/acquistiamo-il-tuo-usato">
+                      <Car className="mr-2 h-4 w-4" />
+                      Acquistiamo il tuo usato
+                    </Link>
+                  </Button>
+                </SheetClose>
+
+                <SheetClose asChild>
+                  <Button asChild variant="ghost" className="h-11 justify-start">
                     <Link href="/dicono-di-noi">
                       <Star className="mr-2 h-4 w-4" />
                       Dicono di noi
@@ -307,9 +405,24 @@ export function Header() {
           </Sheet>
         </div>
 
+        {canContactSiteSupport ? (
+          <div className="mt-1 flex justify-center sm:hidden">
+            <Button type="button" variant="outline" className="h-11 px-3 text-xs font-semibold" onClick={() => void handleCopySellerLink()} disabled={isCopyingSellerLink}>
+              {isCopyingSellerLink ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <LinkIcon className="mr-1.5 h-3.5 w-3.5" />}
+              Copia link personale
+            </Button>
+          </div>
+        ) : null}
+
         <div className="relative mt-2 hidden overflow-hidden rounded-lg border border-blue-300/35 bg-[linear-gradient(120deg,#0b3ea8_0%,#1d4ed8_38%,#2563eb_62%,#0ea5e9_100%)] pt-2 shadow-[0_12px_30px_-16px_rgba(2,6,23,0.7)] sm:block">
           <span className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_90%_at_15%_0%,rgba(255,255,255,0.28),rgba(255,255,255,0)_55%)]" />
           <nav className="relative z-10 flex min-w-0 flex-wrap items-center justify-end gap-2 px-3 py-1">
+            {canContactSiteSupport ? (
+              <Button type="button" variant="secondary" size="sm" className="font-semibold" onClick={() => void handleCopySellerLink()} disabled={isCopyingSellerLink}>
+                {isCopyingSellerLink ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <LinkIcon className="mr-2 h-4 w-4" />}
+                Copia link personale catalogo
+              </Button>
+            ) : null}
             {canContactSiteSupport ? (
               <Button
                 type="button"
@@ -327,6 +440,13 @@ export function Header() {
               <Link href="/auto">
                 <Home className="mr-2 h-4 w-4" />
                 Catalogo
+              </Link>
+            </Button>
+
+            <Button asChild variant="ghost" size="sm" className="text-white hover:bg-blue-500/30 hover:text-white">
+              <Link href="/acquistiamo-il-tuo-usato">
+                <Car className="mr-2 h-4 w-4" />
+                Acquistiamo il tuo usato
               </Link>
             </Button>
 
@@ -411,6 +531,23 @@ export function Header() {
           </nav>
         </div>
       </div>
+      <Dialog open={Boolean(sellerLinkFallback)} onOpenChange={open => {
+        if (!open) setSellerLinkFallback(null);
+      }}>
+        <DialogContent className="w-[95vw] max-w-md">
+          <DialogHeader>
+            <DialogTitle>Il tuo link personale</DialogTitle>
+            <DialogDescription>
+              La copia automatica non è disponibile. Tocca il link per selezionarlo e copiarlo manualmente.
+              {sellerLinkFallback?.expired ? ' Il link è scaduto: il cliente potrà chiederti di riconvalidarlo.' : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <Input aria-label="Link personale" readOnly value={sellerLinkFallback?.url || ''} onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()} />
+          <DialogFooter>
+            <Button type="button" onClick={() => void handleManualSellerLinkCopy()}>Copia link</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog open={isSupportDialogOpen} onOpenChange={open => {
         if (!isSendingSupportRequest) setIsSupportDialogOpen(open);
       }}>

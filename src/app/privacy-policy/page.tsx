@@ -23,6 +23,10 @@ const sections = [
     body: 'I dati sono trattati per rispondere alle richieste, fornire informazioni commerciali richieste dall utente, gestire attivita precontrattuali, migliorare il funzionamento del sito, adempiere obblighi normativi e tutelare la sicurezza del servizio.',
   },
   {
+    title: 'Richieste tramite link seller',
+    body: 'Se accedi tramite un link personale di un seller, il riferimento viene conservato nel browser e il link resta valido per 15 giorni dalla creazione o dalla riconvalida. Alla scadenza puoi chiedere al seller la riconvalida indicando la tua email, che viene comunicata al seller per gestire la richiesta. Le richieste di informazioni sulle schede veicolo e i recapiti inseriti sono inoltrati al seller di riferimento e a HUB Mobility. Se scegli WhatsApp, la notifica con i recapiti viene inviata solo a HUB Mobility e puoi aprire una chat con il seller, se il suo numero e disponibile. Senza link personale le richieste di videochiamata WhatsApp rimangono gestite dall assistenza.',
+  },
+  {
     title: 'Dati aziendali dei commercianti',
     body: 'Per le richieste di accesso commercianti raccogliamo nome, recapiti, ragione sociale, visura camerale e, facoltativamente, il logo aziendale. Ragione sociale, visura e logo sono conservati in aree interne riservate e utilizzati per gestire la richiesta e il rapporto commerciale e per personalizzare i documenti interni associati all account. Il logo e i dati aziendali non sono pubblicati nelle pagine pubbliche del sito. Il consenso richiesto nel modulo viene registrato insieme alla data e alla versione dell informativa; senza consenso la richiesta non viene inviata.',
   },

@@ -45,6 +45,7 @@ export type Vehicle = {
   id: string;
   numeroRiferimento?: number;
   data_inserimento?: string;
+  listingSaleStartedAt?: unknown;
   coverImageUrl?: string | null;
   stato: 'In vendita' | 'Venduto' | 'Prenotato' | 'In arrivo' | 'Trasferita';
   adminOnly?: boolean;

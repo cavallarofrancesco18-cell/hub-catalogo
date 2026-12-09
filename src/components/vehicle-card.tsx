@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { Vehicle } from '@/lib/types';
 import { formatCurrency, formatNumber, formatVehicleAddedDate, formatVehicleReference, generateSlug, getDirectImageUrl, getVehicleCoverImageUrl, isFirebaseStorageUrl } from '@/lib/utils';
 import { getCarBrandLogoUrl } from '@/lib/car-brand-logos';
@@ -17,12 +17,14 @@ import { Separator } from '@/components/ui/separator';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Calendar, Gauge, Cog, Droplets, Facebook, Instagram, Link as LinkIcon, Mail, MessageCircle, Share2, Video as VideoIcon } from 'lucide-react';
 import { StatusBadge } from './status-badge';
+import { ListingExpiryBadge } from './listing-expiry-badge';
 
 interface VehicleCardProps {
   vehicle: Vehicle;
 }
 
 export function VehicleCard({ vehicle }: VehicleCardProps) {
+  const expiryBadgeId = useId();
   const { role, roleData } = useUserRole();
   const { user } = useUser();
   const { toast } = useToast();
@@ -176,9 +178,10 @@ export function VehicleCard({ vehicle }: VehicleCardProps) {
 
   return (
     <Card className="vehicle-card w-full overflow-hidden relative">
-      <Link href={`/auto/${slug}`} aria-label={`Vedi dettagli per ${vehicle.marca} ${vehicle.modello}`}>
+      <Link href={`/auto/${slug}`} aria-label={`Vedi dettagli per ${vehicle.marca} ${vehicle.modello}`} aria-describedby={expiryBadgeId}>
         <div className="vehicle-card-media relative">
           <StatusBadge status={vehicle.stato} variant="tag" />
+          <ListingExpiryBadge vehicle={vehicle} id={expiryBadgeId} />
           {has360Video ? (
             <Badge className="absolute bottom-3 right-3 z-20 inline-flex items-center gap-1 bg-sky-600 text-white">
               <VideoIcon className="h-3.5 w-3.5" aria-hidden="true" />

@@ -7,6 +7,7 @@ import {
   formatCurrencyPrecise,
   getDirectImageUrl,
   getOrderedVehicleImageUrls,
+  isFirebaseStorageUrl,
 } from '@/lib/utils';
 import { useParams, usePathname, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
@@ -45,6 +46,7 @@ import { format } from 'date-fns';
 import { PrintableProforma, PrintablePurchaseQuote, PrintableSoldPlacard } from '../components/printable-proforma';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
+import { waitForVehiclePdfImages } from '@/lib/pdf-export-quality';
 import JSZip from 'jszip';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import {
@@ -478,9 +480,18 @@ export default function ContrattoPage() {
     [vehicle]
   );
   const purchaseQuoteMainImageUrl = useMemo(
-    () => vehicleMainImageUrl
-      ? `/api/files/proxy?url=${encodeURIComponent(vehicleMainImageUrl)}&fileName=foto-veicolo&disposition=inline`
-      : '',
+    () => {
+      if (!vehicleMainImageUrl) return '';
+
+      if (
+        isFirebaseStorageUrl(vehicleMainImageUrl)
+        && new URL(vehicleMainImageUrl).searchParams.has('token')
+      ) {
+        return vehicleMainImageUrl;
+      }
+
+      return `/api/files/proxy?url=${encodeURIComponent(vehicleMainImageUrl)}&fileName=foto-veicolo&disposition=inline`;
+    },
     [vehicleMainImageUrl]
   );
 
@@ -1787,38 +1798,7 @@ export default function ContrattoPage() {
 
     try {
       const element = purchaseQuoteRef.current;
-      const images = Array.from(element.querySelectorAll('img'));
-      await Promise.all(
-        images.map(
-          image =>
-            new Promise<void>(resolve => {
-              const decodeIfSupported = async () => {
-                try {
-                  if (typeof image.decode === 'function') {
-                    await image.decode();
-                  }
-                } catch {
-                  // Ignore decode failures
-                }
-                resolve();
-              };
-
-              if (image.complete) {
-                void decodeIfSupported();
-                return;
-              }
-
-              const finish = () => {
-                image.removeEventListener('load', finish);
-                image.removeEventListener('error', finish);
-                void decodeIfSupported();
-              };
-
-              image.addEventListener('load', finish, { once: true });
-              image.addEventListener('error', finish, { once: true });
-            })
-        )
-      );
+      await waitForVehiclePdfImages(element);
 
       const canvas = await html2canvas(element, {
         scale: exportProfile.scale,

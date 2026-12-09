@@ -1,7 +1,7 @@
 import { load } from 'cheerio';
 import { z } from 'zod';
 
-import { fallbackGoogleReviewsConfig, getGoogleReviewsConfig, type GoogleReviewsConfig, type GoogleReviewItem } from '@/lib/google-reviews';
+import { fallbackGoogleReviewsConfig, fetchGoogleReviewsFromPlacesApi, type GoogleReviewsConfig, type GoogleReviewItem } from '@/lib/google-reviews';
 
 export type ReviewSource = {
   name: string;
@@ -69,17 +69,20 @@ async function getScoutReviews(): Promise<GoogleReviewsConfig> {
 }
 
 function parseMarketReviews(html: ReturnType<typeof load>): GoogleReviewItem[] {
-  return html('div.space-1').toArray().flatMap(element => {
-    const row = html(element);
-    const author = row.children('p.fw-bold.mb-1');
-    if (!author.length) return [];
-    const rating = Number(row.children('div').find('p.fw-bold.mb-0').first().text().trim().replace(',', '.'));
-    if (!Number.isFinite(rating) || rating < 0 || rating > 5) return [];
+  return html('p.fw-bold.mb-1, p.font-bold.mb-1').toArray().flatMap(element => {
+    const author = html(element);
+    const row = author.parent();
+    const publishedAt = toIsoDate(author.find('span').text().replace(/^-\s*/, ''));
+    if (!publishedAt) return [];
+    const ratingText = row.children('div').find('p.fw-bold.mb-0, p.font-bold.mb-0').first().text().trim().replace(',', '.');
+    const rating = Number(ratingText);
+    const authorName = author.clone().children().remove().end().text().trim();
+    if (!ratingText || !authorName || !Number.isFinite(rating) || rating < 0 || rating > 5) return [];
     return [{
-      authorName: author.clone().children().remove().end().text().trim(),
+      authorName,
       rating,
-      text: row.children('p.mb-3').text().trim(),
-      publishedAt: toIsoDate(author.find('span').text().replace(/^-\s*/, '')),
+      text: row.children('p.mb-3, p.mb-4').text().trim(),
+      publishedAt,
     }];
   });
 }
@@ -104,7 +107,12 @@ async function getMarketReviews(): Promise<GoogleReviewsConfig> {
       pageUrls.add(`${marketUrl}?pagina=${pageNumber}`);
     }
   });
-  const pages = await Promise.all([...pageUrls].map(url => fetchReviewPage(url)));
+  const pageResults = await Promise.allSettled([...pageUrls].map(url => fetchReviewPage(url)));
+  const pages = pageResults.flatMap(result => {
+    if (result.status === 'fulfilled') return [result.value];
+    console.error('Impossibile aggiornare una pagina delle recensioni AutoSupermarket:', result.reason);
+    return [];
+  });
   const reviews = [html, ...pages].flatMap(parseMarketReviews);
   if (!reviews.length) throw new Error('REVIEWS_LIST_UNAVAILABLE');
   return {
@@ -118,19 +126,21 @@ async function getMarketReviews(): Promise<GoogleReviewsConfig> {
 async function getPortalReviews(name: string, profileUrl: string, fetchReviews: () => Promise<GoogleReviewsConfig>): Promise<ReviewSource> {
   try {
     return { name, config: await fetchReviews() };
-  } catch {
+  } catch (error) {
+    console.error(`Impossibile aggiornare le recensioni ${name}:`, error);
     return { name, config: { profileUrl, averageRating: null, totalReviews: null, reviews: [] } };
   }
 }
 
 export async function getReviewSources(): Promise<ReviewSource[]> {
-  const [googleConfig, scoutSource, marketSource] = await Promise.all([
-    getGoogleReviewsConfig(),
+  const [liveGoogleConfig, scoutSource, marketSource] = await Promise.all([
+    fetchGoogleReviewsFromPlacesApi(),
     getPortalReviews('AutoScout24', scoutUrl, getScoutReviews),
     getPortalReviews('AutoSupermarket', marketUrl, getMarketReviews),
   ]);
+  const googleConfig = liveGoogleConfig ?? fallbackGoogleReviewsConfig;
   const hasGoogleArchive = marketSource.config.reviews.length > 0;
-  const hasLiveGoogle = googleConfig.profileUrl !== fallbackGoogleReviewsConfig.profileUrl;
+  const hasLiveGoogle = liveGoogleConfig !== null;
   const googleReviews = hasGoogleArchive
     ? [...(hasLiveGoogle ? googleConfig.reviews : []), ...marketSource.config.reviews]
     : googleConfig.reviews;

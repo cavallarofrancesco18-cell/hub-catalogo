@@ -59,7 +59,7 @@ async function downloadFileBuffer(sourceUrl: string) {
   const storageLocation = extractStorageLocation(sourceUrl);
 
   if (storageLocation) {
-    if (await isRestrictedVehicleStoragePath(storageLocation.objectPath)) {
+    if (storageLocation.objectPath.startsWith('purchase-contracts/') || await isRestrictedVehicleStoragePath(storageLocation.objectPath)) {
       return { error: NextResponse.json({ error: 'FILE_NOT_FOUND' }, { status: 404 }) };
     }
     try {

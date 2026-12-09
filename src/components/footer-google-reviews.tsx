@@ -113,7 +113,8 @@ export function FooterGoogleReviews() {
           setSources(nextSources);
         }
       })
-      .catch(() => {
+      .catch(error => {
+        console.error('Impossibile aggiornare le recensioni:', error);
         if (!isCancelled) {
           setSources(initialSources);
         }

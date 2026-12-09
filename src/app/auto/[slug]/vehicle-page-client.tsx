@@ -40,6 +40,8 @@ import {
 import { getStorage, ref, getDownloadURL, uploadBytes, deleteObject, listAll } from 'firebase/storage';
 import type { StorageReference } from 'firebase/storage';
 import { notifyVehicleStatusChange } from '@/lib/vehicle-status-notification';
+import { updateVehicleWithListingStart } from '@/firebase/vehicle-listing-update';
+import { isVehiclePriceOrderValid, VehiclePriceOrderError, VEHICLE_PRICE_ORDER_ERROR } from '@/lib/vehicle-pricing';
 import { format } from 'date-fns';
 import { PrintableVehicleSheet } from './components/printable-vehicle-sheet';
 import { getDocumentProxyUrl } from '@/components/document-preview-content';
@@ -55,6 +57,7 @@ import {
   DialogClose,
   DialogDescription,
 } from '@/components/ui/dialog';
+import { waitForVehiclePdfImages } from '@/lib/pdf-export-quality';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1054,38 +1057,7 @@ export default function VehiclePage() {
     finalGenerationStateSetter(true);
   
     try {
-      const images = Array.from(ref.current.querySelectorAll('img'));
-      await Promise.all(
-        images.map(
-          image =>
-            new Promise<void>(resolve => {
-              const decodeIfSupported = async () => {
-                try {
-                  if (typeof image.decode === 'function') {
-                    await image.decode();
-                  }
-                } catch {
-                  // Ignore decode failures and proceed with fallback.
-                }
-                resolve();
-              };
-
-              if (image.complete) {
-                void decodeIfSupported();
-                return;
-              }
-
-              const finish = () => {
-                image.removeEventListener('load', finish);
-                image.removeEventListener('error', finish);
-                void decodeIfSupported();
-              };
-
-              image.addEventListener('load', finish, { once: true });
-              image.addEventListener('error', finish, { once: true });
-            })
-        )
-      );
+      await waitForVehiclePdfImages(ref.current);
 
       const renderScale = exportProfile.scale;
       const pdf = new jsPDF({
@@ -1262,6 +1234,12 @@ export default function VehiclePage() {
       ...contractValues
     } = values;
 
+    if (canEditVehiclePrices && !isVehiclePriceOrderValid(Number(vehiclePublicPrice), Number(vehicleMerchantPrice))) {
+      proformaForm.setError('vehicleMerchantPrice', { message: VEHICLE_PRICE_ORDER_ERROR });
+      toast({ variant: 'destructive', title: 'Prezzo non valido', description: VEHICLE_PRICE_ORDER_ERROR });
+      return;
+    }
+
     // Create or get customer ID based on CF
     const customersQuery = query(
       collection(firestore, 'customers'),
@@ -1327,7 +1305,7 @@ export default function VehiclePage() {
     try {
       if (canEditVehiclePrices) {
         const vehicleRef = doc(firestore, 'vehicles', vehicle.id);
-        await updateDoc(vehicleRef, {
+        await updateVehicleWithListingStart(vehicleRef, {
           prezzo: Number(vehiclePublicPrice),
           prezzoPrivati: Number(vehicleMerchantPrice),
           updatedAt: serverTimestamp(),
@@ -1367,10 +1345,13 @@ export default function VehiclePage() {
       });
     } catch (error) {
       console.error('Error saving contract:', error);
+      if (error instanceof VehiclePriceOrderError) {
+        proformaForm.setError('vehicleMerchantPrice', { message: error.message });
+      }
       toast({
         variant: 'destructive',
         title: 'Salvataggio contratto fallito',
-        description: 'Impossibile salvare il contratto. Riprova.',
+        description: error instanceof VehiclePriceOrderError ? error.message : 'Impossibile salvare il contratto. Riprova.',
       });
     } finally {
       setIsSavingContract(false);

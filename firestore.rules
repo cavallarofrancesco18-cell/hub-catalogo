@@ -62,14 +62,24 @@ service cloud.firestore {
       return (isAdmin() || (isSeller() && !isStandardSeller())) && request.auth.token.email != 'gp@gruppodinamica.com';
     }
 
+    function validVehiclePrices(data) {
+      let publicPrice = data.get('prezzo', null);
+      let merchantPrice = data.get('prezzoPrivati', null);
+      return publicPrice == null || merchantPrice == null
+        || (publicPrice is number && merchantPrice is number && merchantPrice <= publicPrice);
+    }
+
     match /vehicles/{vehicleId} {
       allow get, list: if isAdmin() || resource.data.adminOnly == false;
 
-      allow create: if isAdmin() && (request.resource.data.stato != 'Trasferita' || request.resource.data.adminOnly == true);
+      allow create: if isAdmin() && validVehiclePrices(request.resource.data)
+        && (request.resource.data.stato != 'Trasferita' || request.resource.data.adminOnly == true);
       allow delete: if isAdmin() || (canWriteContracts() && resource.data.get('adminOnly', false) == false && resource.data.stato != 'Trasferita');
       
       // Any signed in user can book a vehicle. Admins can update anything.
-      allow update: if (isAdmin()
+      allow update: if (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['prezzo', 'prezzoPrivati'])
+                    || validVehiclePrices(request.resource.data))
+                    && ((isAdmin()
                     && request.resource.data.adminOnly == resource.data.adminOnly
                     && (request.resource.data.stato != 'Trasferita' || request.resource.data.adminOnly == true)) ||
                     (isSignedIn()
@@ -87,7 +97,7 @@ service cloud.firestore {
                     && request.resource.data.stato != 'Trasferita'
                     && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['adminOnly'])
                     && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['targa', 'prezzoValutazione'])
-                    && request.resource.data.updatedAt == request.time);
+                    && request.resource.data.updatedAt == request.time));
     }
 
     match /forms/{formId} {

@@ -983,6 +983,7 @@ export function PrintablePurchaseQuote({ vehicle, customer, secondaryBuyer, main
               src={resolvedMainImageUrl}
               alt={`${vehicle.marca} ${vehicle.modello}`}
               className="h-full min-h-[235px] w-full object-cover"
+              data-pdf-vehicle-image="true"
               crossOrigin="anonymous"
             />
           ) : (

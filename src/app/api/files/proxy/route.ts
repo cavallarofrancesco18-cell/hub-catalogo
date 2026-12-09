@@ -78,7 +78,10 @@ export async function GET(request: NextRequest) {
 
   try {
     const storageLocation = extractStorageLocation(sourceUrl);
-    if (storageLocation && await isRestrictedVehicleStoragePath(storageLocation.objectPath)) {
+    if (storageLocation && (
+      storageLocation.objectPath.startsWith('purchase-contracts/')
+      || await isRestrictedVehicleStoragePath(storageLocation.objectPath)
+    )) {
       return NextResponse.json({ error: 'FILE_NOT_FOUND' }, { status: 404 });
     }
 

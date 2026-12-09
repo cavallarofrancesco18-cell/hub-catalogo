@@ -1,16 +1,17 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Vehicle } from '@/lib/types';
 import { formatCurrency, getDirectImageUrl, getOrderedVehicleImageUrls, getVehicleVideoLabel, isFirebaseStorageUrl } from '@/lib/utils';
 import Image from 'next/image';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { Camera, Printer, FileSignature, Pencil, Loader2, Download, Eye, FolderOpen, Trash2, Send, Video } from 'lucide-react';
+import { Camera, Printer, FileSignature, Pencil, Loader2, Download, Eye, FolderOpen, Trash2, Send, Video, MessageCircle } from 'lucide-react';
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { StatusBadge } from '@/components/status-badge';
+import { ListingExpiryBadge } from '@/components/listing-expiry-badge';
 import { ImageGallery } from '@/components/image-gallery';
 import { canManageContracts, isContractCreationBlocked } from '@/lib/contract-permissions';
 import { useToast } from '@/hooks/use-toast';
@@ -24,9 +25,11 @@ import {
 import { VehicleDocumentsSection } from '@/components/vehicle-documents-section';
 import { DocumentPreviewContent } from '@/components/document-preview-content';
 import { usePathname } from 'next/navigation';
+import { isSellerReferralToken, readSellerReferral, SELLER_REFERRAL_PARAMETER } from '@/lib/seller-referral';
 
 const WHATSAPP_ASSISTANCE_NUMBER = '393275805911';
 type VehicleContactDraft = { nome: string; cognome: string; telefono: string; email: string };
+type ContactReferral = { state: 'checking' | 'error' } | { state: 'ready'; token: string | null };
 const EMPTY_VEHICLE_CONTACT_DRAFT: VehicleContactDraft = { nome: '', cognome: '', telefono: '', email: '' };
 
 interface VehicleDetailsClientProps {
@@ -63,14 +66,35 @@ interface VehicleDetailsClientProps {
 }
 
 export function VehicleDetailsClient({ vehicle, onPrintClick, onSignedContractUpload, onSignedContractDownload, onSignedContractDelete, disabled, editPath, isBooking, isPrinting, isUploadingSignedContract, isDeletingSignedContract, signedContractAvailable, canManageSignedContract, isProformaButtonDisabled, currentUserUid, currentUserName, currentUserPhone, currentUserEmail, currentUserToken, role, isPlatformAdmin = false, sellerType, periziaPdfUrl, periziaAvailable = false, priceOverride, isDocumentsDialogOpen = false, onDocumentsDialogOpenChange, isVehicleContactOpen, onVehicleContactOpenChange }: VehicleDetailsClientProps) {
+  const expiryBadgeId = useId();
   const { toast } = useToast();
   const pathname = usePathname();
   const [isHubCostVisible, setIsHubCostVisible] = useState(false);
   const [isPeriziaPreviewOpen, setIsPeriziaPreviewOpen] = useState(false);
   const [isSendingVehicleContact, setIsSendingVehicleContact] = useState(false);
   const [contactDraft, setContactDraft] = useState<VehicleContactDraft>(EMPTY_VEHICLE_CONTACT_DRAFT);
+  const [contactReferral, setContactReferral] = useState<ContactReferral>({ state: 'checking' });
   const vehicleContactFormRef = useRef<HTMLFormElement | null>(null);
   const isSellerAccount = role === 'seller' || (role === 'admin' && !isPlatformAdmin);
+  useEffect(() => {
+    if (!isVehicleContactOpen) {
+      setContactReferral({ state: 'checking' });
+      return;
+    }
+    const urlReferral = new URLSearchParams(window.location.search).get(SELLER_REFERRAL_PARAMETER);
+    if (urlReferral) {
+      setContactReferral(isSellerReferralToken(urlReferral)
+        ? { state: 'ready', token: urlReferral }
+        : { state: 'error' });
+      return;
+    }
+    try {
+      setContactReferral({ state: 'ready', token: readSellerReferral(window.localStorage) });
+    } catch (error) {
+      console.error('Impossibile leggere il riferimento seller:', error);
+      setContactReferral({ state: 'error' });
+    }
+  }, [isVehicleContactOpen]);
   const openVehicleContactForm = () => {
     const nameParts = (currentUserName ?? '').trim().split(/\s+/).filter(Boolean);
     setContactDraft(isSellerAccount
@@ -321,13 +345,15 @@ export function VehicleDetailsClient({ vehicle, onPrintClick, onSignedContractUp
 
   const submitVehicleContact = async (
     form: HTMLFormElement,
-    wantsWhatsappVideoCall = false,
+    contactType: 'information' | 'whatsapp_video_call' | 'seller_whatsapp' = 'information',
     whatsappWindow: Window | null = null
   ) => {
-    if (isSendingVehicleContact) {
+    if (isSendingVehicleContact || contactReferral.state !== 'ready') {
       whatsappWindow?.close();
       return;
     }
+    const wantsWhatsappVideoCall = contactType === 'whatsapp_video_call';
+    const wantsSellerWhatsapp = contactType === 'seller_whatsapp';
     const formData = new FormData(form);
     const phone = String(formData.get('telefono') || '').trim();
     const whatsappText = `Richiesta videochiamata WhatsApp per ${vehicle.marca} ${vehicle.modello} ${vehicle.versione}. Telefono: ${phone}.`;
@@ -344,22 +370,26 @@ export function VehicleDetailsClient({ vehicle, onPrintClick, onSignedContractUp
           messaggio: wantsWhatsappVideoCall
             ? whatsappText
             : `Richiesta informazioni per il veicolo ${vehicle.marca} ${vehicle.modello} ${vehicle.versione}`,
-          requestType: wantsWhatsappVideoCall ? 'whatsapp_video_call' : 'information',
+          requestType: contactType,
           privacyAccepted: formData.get('privacyAccepted') === 'on',
           vehicleId: vehicle.id,
+          ...(contactReferral.token ? { sellerReferral: contactReferral.token } : {}),
         }),
       });
-      if (!response.ok) throw new Error('CONTACT_REQUEST_FAILED');
-      const result = (await response.json().catch(() => null)) as { emailSent?: boolean } | null;
-      if (wantsWhatsappVideoCall && whatsappWindow) {
+      const result = (await response.json().catch(() => null)) as { emailSent?: boolean; error?: string; whatsappUrl?: string } | null;
+      if (!response.ok) throw new Error(result?.error || 'CONTACT_REQUEST_FAILED');
+      if (wantsSellerWhatsapp && !result?.whatsappUrl) throw new Error('SELLER_WHATSAPP_URL_MISSING');
+      if (whatsappWindow && wantsWhatsappVideoCall) {
         whatsappWindow.location.href = `https://wa.me/${WHATSAPP_ASSISTANCE_NUMBER}?text=${encodeURIComponent(whatsappText)}`;
+      } else if (whatsappWindow && wantsSellerWhatsapp && result?.whatsappUrl) {
+        whatsappWindow.location.href = result.whatsappUrl;
       }
       toast({
         title: wantsWhatsappVideoCall ? 'Richiesta videochiamata inviata' : 'Richiesta inviata',
-        description: wantsWhatsappVideoCall
+        description: wantsWhatsappVideoCall || wantsSellerWhatsapp
           ? whatsappWindow
             ? 'La notifica email è stata inviata e si apre la chat WhatsApp.'
-            : 'La notifica email è stata inviata, ma il browser ha bloccato WhatsApp.'
+            : 'La notifica email è stata inviata, ma il browser ha bloccato WhatsApp. Consenti i popup e riprova.'
           : result?.emailSent === false
             ? 'La richiesta è stata registrata, ma l’email non è partita. Contatta l’assistenza per verificare.'
             : 'Ti ricontatteremo al più presto.',
@@ -367,9 +397,19 @@ export function VehicleDetailsClient({ vehicle, onPrintClick, onSignedContractUp
       form.reset();
       setContactDraft(EMPTY_VEHICLE_CONTACT_DRAFT);
       onVehicleContactOpenChange(false);
-    } catch {
+    } catch (error) {
       whatsappWindow?.close();
-      toast({ variant: 'destructive', title: 'Invio non riuscito', description: 'La richiesta non è stata inviata. Riprova tra poco.' });
+      toast({
+        variant: 'destructive',
+        title: 'Invio non riuscito',
+        description: error instanceof Error && error.message === 'SELLER_WHATSAPP_UNAVAILABLE'
+          ? 'Il numero WhatsApp del seller non è disponibile. Usa “Invia richiesta” per contattarlo.'
+          : error instanceof Error && error.message === 'REFERRAL_UNAVAILABLE'
+            ? 'Il seller collegato non è disponibile. Contatta il seller per verificare il link.'
+          : error instanceof Error && error.message === 'EMAIL_SEND_FAILED'
+            ? 'La richiesta è stata registrata, ma non tutte le email sono state inviate. Contatta l’assistenza prima di riprovare.'
+            : 'Non è stato possibile completare l’invio. Contatta l’assistenza per verificare.',
+      });
     } finally {
       setIsSendingVehicleContact(false);
     }
@@ -380,12 +420,16 @@ export function VehicleDetailsClient({ vehicle, onPrintClick, onSignedContractUp
     void submitVehicleContact(event.currentTarget);
   };
 
-  const handleWhatsappVideoRequest = () => {
+  const handleWhatsappRequest = () => {
     const form = vehicleContactFormRef.current;
-    if (!form || !form.reportValidity()) return;
+    if (!form || contactReferral.state !== 'ready' || !form.reportValidity()) return;
     const whatsappWindow = window.open('', '_blank');
+    if (!whatsappWindow && contactReferral.token) {
+      toast({ variant: 'destructive', title: 'WhatsApp bloccato', description: 'Consenti i popup nel browser e riprova, oppure usa “Invia richiesta”.' });
+      return;
+    }
     if (whatsappWindow) whatsappWindow.opener = null;
-    void submitVehicleContact(form, true, whatsappWindow);
+    void submitVehicleContact(form, contactReferral.token ? 'seller_whatsapp' : 'whatsapp_video_call', whatsappWindow);
   };
 
   const handleSignedContractPick = () => {
@@ -454,15 +498,16 @@ export function VehicleDetailsClient({ vehicle, onPrintClick, onSignedContractUp
             </div>
             <label className="flex items-start gap-3 text-sm leading-5 text-muted-foreground">
               <input name="privacyAccepted" type="checkbox" required disabled={isSendingVehicleContact} className="mt-1 size-4 shrink-0 accent-sky-700" />
-              <span>Acconsento al trattamento dei dati personali secondo la <Link href="/privacy-policy" className="font-medium text-sky-700 underline underline-offset-2">Privacy Policy</Link>.</span>
+              <span>Acconsento al trattamento dei dati personali secondo la <Link href="/privacy-policy" className="font-medium text-sky-700 underline underline-offset-2">Privacy Policy</Link>. Se provieni dal link di un seller, “Invia richiesta” inoltra i tuoi recapiti anche al seller; con WhatsApp la notifica è inviata all’amministrazione e puoi scrivere direttamente al seller.</span>
             </label>
-            <Button type="submit" className="w-full" disabled={isSendingVehicleContact}>
+            {contactReferral.state === 'error' ? <p role="alert" className="text-sm text-destructive">Impossibile verificare il riferimento seller. Chiudi e riapri la richiesta oppure riprova più tardi.</p> : null}
+            <Button type="submit" className="w-full" disabled={isSendingVehicleContact || contactReferral.state !== 'ready'}>
               {isSendingVehicleContact ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}
               {isSendingVehicleContact ? 'Invio in corso...' : 'Invia richiesta'}
             </Button>
-            <Button type="button" variant="outline" className="w-full" onClick={handleWhatsappVideoRequest} disabled={isSendingVehicleContact}>
-              {isSendingVehicleContact ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Video className="mr-2 h-4 w-4" />}
-              Richiedi videochiamata WhatsApp
+            <Button type="button" variant="outline" className="w-full" onClick={handleWhatsappRequest} disabled={isSendingVehicleContact || contactReferral.state !== 'ready'}>
+              {isSendingVehicleContact ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : contactReferral.state === 'ready' && contactReferral.token ? <MessageCircle className="mr-2 h-4 w-4" /> : <Video className="mr-2 h-4 w-4" />}
+              {contactReferral.state !== 'ready' ? 'Caricamento...' : contactReferral.token ? 'Invia messaggio su WhatsApp' : 'Richiedi videochiamata WhatsApp'}
             </Button>
           </form>
         </DialogContent>
@@ -523,8 +568,10 @@ export function VehicleDetailsClient({ vehicle, onPrintClick, onSignedContractUp
                 onClick={() => openGallery(currentMainImageIndex > -1 ? currentMainImageIndex : 0)}
                 className="group relative block aspect-[16/9] w-full overflow-hidden rounded-[1.6rem] border border-white/10 bg-slate-950 shadow-[0_30px_80px_-35px_rgba(15,23,42,1)]"
                 aria-label="Apri galleria immagini"
+                aria-describedby={expiryBadgeId}
               >
                 <StatusBadge status={vehicle.stato} variant="tag" />
+                <ListingExpiryBadge vehicle={vehicle} id={expiryBadgeId} />
                 <Image
                   src={mainImage}
                   alt={`Immagine di ${vehicle.marca} ${vehicle.modello}`}
@@ -725,8 +772,15 @@ export function VehicleDetailsClient({ vehicle, onPrintClick, onSignedContractUp
           <div className="rounded-[1.5rem] border border-sky-100/80 bg-white/95 p-4 text-card-foreground shadow-[0_30px_80px_-45px_rgba(15,23,42,0.8)] backdrop-blur-xl sm:rounded-[1.75rem] sm:p-6 lg:sticky lg:top-24">
             <div className="flex flex-col h-full">
               {isIncoming ? (
-                <div className="mb-4 bg-sky-100 px-4 py-3 text-sm font-bold uppercase text-sky-950">
-                  In arrivo
+                <div className="mb-4 space-y-3">
+                  <div className="bg-sky-100 px-4 py-3 text-sm font-bold uppercase text-sky-950">
+                    In arrivo
+                  </div>
+                  {isHubSeller && typeof vehicle.prezzoPrivati === 'number' && vehicle.prezzoPrivati > 0 && (
+                    <p className="text-xl font-bold text-sky-700">
+                      Prezzo commerciante: {formatCurrency(vehicle.prezzoPrivati)}
+                    </p>
+                  )}
                 </div>
               ) : <div className="mb-4">
                 <p className="mb-2 rounded-xl border border-sky-100 bg-sky-50/80 px-3 py-2 text-[11px] italic leading-4 text-slate-600">

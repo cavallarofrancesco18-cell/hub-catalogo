@@ -39,6 +39,7 @@ import {
 } from '@/components/ui/form';
 import { useToast } from '@/hooks/use-toast';
 import { normalizeBrandLabel } from '@/lib/brand-utils';
+import { VehiclePriceOrderError } from '@/lib/vehicle-pricing';
 import { notifyVehicleStatusChange } from '@/lib/vehicle-status-notification';
 import { optimizeImageForUpload, getUploadErrorMessage } from '@/lib/image-upload';
 import { classifyVehicleImageAutoCategory } from '@/lib/vehicle-image-auto-category';
@@ -54,6 +55,7 @@ import {
   orderVehicleMediaAssetsForCover,
 } from '@/lib/utils';
 import { setDocumentNonBlocking, updateDocumentNonBlocking, deleteDocumentNonBlocking } from '@/firebase/non-blocking-updates';
+import { updateVehicleWithListingStart } from '@/firebase/vehicle-listing-update';
 import {
   getVehicleNotificationErrorMessage,
   type VehicleNotificationResponse,
@@ -1391,7 +1393,7 @@ export default function EditVehiclePage() {
       !initialAdminOnly && dataToSave.stato === 'In vendita' && data.sendNotificationEmail;
     
     try {
-      await updateDocumentNonBlocking(vehicleRef, dataToSave);
+      await updateVehicleWithListingStart(vehicleRef, dataToSave);
 
       if (!initialAdminOnly && initialStatus && dataToSave.stato !== initialStatus && dataToSave.stato !== 'Trasferita' && auth.currentUser) {
         try {
@@ -1473,10 +1475,13 @@ export default function EditVehiclePage() {
       router.push(returnTo);
     } catch (error) {
       console.error('Errore during l\'aggiornamento:', error);
+      if (error instanceof VehiclePriceOrderError) {
+        form.setError('prezzoPrivati', { message: error.message });
+      }
       toast({
         variant: 'destructive',
-        title: 'Uh oh! Qualcosa è andato storto.',
-        description: 'Impossibile salvare le modifiche.',
+        title: error instanceof VehiclePriceOrderError ? 'Prezzo non valido' : 'Uh oh! Qualcosa è andato storto.',
+        description: error instanceof VehiclePriceOrderError ? error.message : 'Impossibile salvare le modifiche.',
       });
     } finally {
       setIsSubmitting(false);

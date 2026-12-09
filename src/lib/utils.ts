@@ -36,7 +36,7 @@ export function formatNumber(num: number) {
   return new Intl.NumberFormat('it-IT', { useGrouping: 'always' }).format(num);
 }
 
-function parseDateValue(value: unknown): Date | null {
+export function parseDateValue(value: unknown): Date | null {
   if (!value) return null;
 
   if (value instanceof Date) {
